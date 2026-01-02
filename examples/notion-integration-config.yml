@@ -1,0 +1,90 @@
+# Notion Integration Config
+# Generate specs and sync to Notion database
+# Good for teams that use Notion for documentation
+
+workflow:
+  name: "notion-sync"
+  description: "Development workflow with Notion integration"
+
+input:
+  source: "github-issue"
+  github-issue:
+    trigger_label: "siat"
+
+steps:
+  - name: analyze
+    description: "Analyze request"
+    prompt: |
+      Analyze the request and prepare for documentation.
+    artifacts:
+      - name: analysis
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/analysis.md"
+
+  - name: spec
+    description: "Generate specification"
+    depends_on: [analyze]
+    prompt: |
+      Generate a detailed specification.
+      Format it nicely for Notion (use headers, callouts, etc.)
+    artifacts:
+      - name: specification
+        format: markdown
+        path: ".siat/specs/{{run.id}}.md"
+    approval:
+      required: true
+      method: "comment"
+
+  - name: implement
+    description: "Implement feature"
+    depends_on: [spec]
+    wait_for_approval: spec
+    prompt: |
+      Implement the feature.
+
+  - name: document
+    description: "Update documentation"
+    depends_on: [implement]
+    prompt: |
+      Create/update documentation for the feature.
+      Format for Notion compatibility.
+    artifacts:
+      - name: docs
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/docs.md"
+
+output:
+  destinations:
+    # GitHub PR
+    - type: "github-pr"
+      enabled: true
+      config:
+        base_branch: "main"
+        title: "[Siat] {{input.title}}"
+
+    # Notion integration
+    - type: "notion"
+      enabled: true
+      config:
+        api_key: "{{env.NOTION_API_KEY}}"
+        database_id: "{{env.NOTION_SPECS_DATABASE}}"
+        mapping:
+          # Map to Notion database properties
+          title: "{{input.title}}"
+          status: "{{run.status}}"
+          github_issue: "{{input.issue_url}}"
+          github_pr: "{{output.pr_url}}"
+          spec_content: "{{artifacts.specification}}"
+          created_by: "Siat Workflow"
+          created_at: "{{run.started_at}}"
+
+    # Local backup
+    - type: "local"
+      enabled: true
+      config:
+        artifacts_dir: ".siat/artifacts/{{run.id}}"
+
+runtime:
+  model: "sonnet"
+  limits:
+    timeout_minutes: 30

@@ -1,0 +1,193 @@
+# Advanced Siat Config
+# Full pipeline with design review, multiple approvals, Slack notifications
+
+workflow:
+  name: "enterprise"
+  description: "Enterprise-grade development workflow"
+  version: "1.0"
+
+input:
+  source: "github-issue"
+  github-issue:
+    trigger_label: "siat"
+    trigger_command: "/siat"
+    context:
+      title: "{{issue.title}}"
+      body: "{{issue.body}}"
+      labels: "{{issue.labels}}"
+      author: "{{issue.author}}"
+
+steps:
+  # Phase 1: Analysis
+  - name: analyze
+    description: "Deep analysis of the request"
+    skill: "analyze-request"
+    artifacts:
+      - name: analysis
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/analysis.md"
+
+  # Phase 2: Technical Design
+  - name: design
+    description: "Technical design document"
+    depends_on: [analyze]
+    prompt: |
+      Create a technical design based on the analysis:
+      - Architecture decisions
+      - Component breakdown
+      - Data flow
+      - API contracts
+      - Security considerations
+    artifacts:
+      - name: design
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/design.md"
+    approval:
+      required: true
+      method: "pr"
+      message: "Technical design ready for review"
+
+  # Phase 3: Specification
+  - name: spec
+    description: "Detailed specification"
+    depends_on: [design]
+    wait_for_approval: design
+    skill: "generate-spec"
+    artifacts:
+      - name: specification
+        format: markdown
+        template: ".siat/templates/spec.md"
+        path: ".siat/specs/{{run.id}}-spec.md"
+    approval:
+      required: true
+      method: "comment"
+
+  # Phase 4: Implementation
+  - name: implement
+    description: "Code implementation"
+    depends_on: [spec]
+    wait_for_approval: spec
+    prompt: |
+      Implement according to the specification.
+      - Follow existing patterns
+      - Write clean, documented code
+      - Handle errors properly
+
+  # Phase 5: Testing
+  - name: test
+    description: "Write and run tests"
+    depends_on: [implement]
+    prompt: |
+      Write comprehensive tests:
+      - Unit tests for new code
+      - Integration tests
+      - Run test suite
+    artifacts:
+      - name: test_report
+        format: text
+        path: ".siat/artifacts/{{run.id}}/test-results.txt"
+
+  # Phase 6: Code Review
+  - name: review
+    description: "Self-review of changes"
+    depends_on: [test]
+    skill: "code-review"
+    artifacts:
+      - name: review
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/review.md"
+
+  # Phase 7: Finalize
+  - name: finalize
+    description: "Prepare for merge"
+    depends_on: [review]
+    prompt: |
+      Finalize:
+      - Update changelog
+      - Check documentation
+      - Prepare summary
+
+output:
+  destinations:
+    - type: "github-pr"
+      enabled: true
+      config:
+        base_branch: "develop"
+        branch_pattern: "feature/siat-{{run.id}}"
+        title: "[Siat] {{input.title}}"
+        body_template: ".siat/templates/pr.md"
+        labels: ["siat", "automated", "needs-review"]
+        link_to_issue: true
+
+    - type: "github-issue-comment"
+      enabled: true
+      config:
+        post_on_step_complete: true
+        post_summary: true
+
+    - type: "slack"
+      enabled: true
+      config:
+        webhook_url: "{{env.SLACK_WEBHOOK_URL}}"
+        channel: "#engineering"
+        notify_on: [complete, error, approval_needed]
+
+    - type: "local"
+      enabled: true
+      config:
+        artifacts_dir: ".siat/artifacts/{{run.id}}"
+        persist: true
+
+skills:
+  analyze-request:
+    description: "Analyze feature requests"
+    prompt_file: ".siat/skills/analyze.md"
+
+  generate-spec:
+    description: "Generate specifications"
+    prompt_file: ".siat/skills/spec.md"
+    template: ".siat/templates/spec.md"
+
+  code-review:
+    description: "Review code changes"
+    prompt_file: ".siat/skills/review.md"
+
+variables:
+  project_name: "Enterprise App"
+  team: "Platform Engineering"
+  review_required: true
+
+runtime:
+  model: "opus"
+  limits:
+    max_tokens_per_step: 150000
+    max_steps: 15
+    timeout_minutes: 45
+
+  allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash
+    - Glob
+    - Grep
+    - LSP
+    - WebFetch
+
+  git:
+    enabled: true
+    auto_commit: true
+    commit_prefix: "[Siat]"
+
+hooks:
+  pre_workflow:
+    - command: "echo 'Starting Siat workflow: {{run.id}}'"
+
+  post_step:
+    - command: "echo 'Completed: {{step.name}}'"
+
+  post_workflow:
+    - command: ".siat/hooks/notify.sh {{run.id}} complete"
+
+  on_error:
+    - command: ".siat/hooks/notify.sh {{run.id}} error"

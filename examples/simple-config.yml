@@ -1,0 +1,48 @@
+# Simple Siat Config
+# Minimal setup - spec and implement, output to GitHub PR
+
+workflow:
+  name: "simple"
+  description: "Simple spec-to-PR workflow"
+
+input:
+  source: "github-issue"
+  github-issue:
+    trigger_label: "siat"
+
+steps:
+  - name: spec
+    description: "Generate specification"
+    prompt: |
+      Generate a brief specification for this request:
+      - What it does
+      - How it works
+      - Files to change
+    artifacts:
+      - name: specification
+        format: markdown
+        path: ".siat/specs/{{run.id}}.md"
+    approval:
+      required: true
+      method: "comment"
+
+  - name: implement
+    description: "Implement the feature"
+    depends_on: [spec]
+    wait_for_approval: spec
+    prompt: |
+      Implement based on the spec.
+      Keep it simple and focused.
+
+output:
+  destinations:
+    - type: "github-pr"
+      enabled: true
+      config:
+        base_branch: "main"
+        title: "[Siat] {{input.title}}"
+
+runtime:
+  model: "sonnet"
+  limits:
+    timeout_minutes: 20

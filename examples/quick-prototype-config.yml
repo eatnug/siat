@@ -1,0 +1,63 @@
+# Quick Prototype Config
+# Fast iterations, minimal overhead
+# Good for hackathons, experiments, quick fixes
+
+workflow:
+  name: "quick"
+  description: "Fast prototyping workflow"
+
+input:
+  source: "github-issue"
+  github-issue:
+    trigger_label: "quick"
+    trigger_command: "/quick"
+
+steps:
+  # Skip analysis, go straight to implementation
+  - name: implement
+    description: "Quick implementation"
+    prompt: |
+      Quickly implement this:
+
+      {{input.title}}
+      {{input.body}}
+
+      Guidelines:
+      - Keep it simple
+      - Don't over-engineer
+      - Basic error handling only
+      - Minimal documentation
+      - Move fast
+
+  - name: pr
+    description: "Create draft PR"
+    depends_on: [implement]
+    prompt: |
+      Commit changes and prepare for PR.
+      Mark as draft/WIP if incomplete.
+
+output:
+  destinations:
+    - type: "github-pr"
+      enabled: true
+      config:
+        base_branch: "main"
+        branch_pattern: "quick/{{run.id}}"
+        title: "[Quick] {{input.title}}"
+        labels: ["prototype", "needs-review"]
+        draft: true
+
+    - type: "github-issue-comment"
+      enabled: true
+      config:
+        post_summary: true
+
+runtime:
+  model: "haiku"  # Fast and cheap
+  limits:
+    max_tokens_per_step: 30000
+    timeout_minutes: 10
+
+  git:
+    enabled: true
+    auto_commit: true

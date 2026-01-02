@@ -1,0 +1,352 @@
+# Siat Workflow Configuration
+# A flexible workflow engine for spec-driven development
+# Define your own steps, artifacts, and integrations
+
+# =============================================================================
+# WORKFLOW METADATA
+# =============================================================================
+workflow:
+  name: "default"
+  description: "Standard spec-driven development workflow"
+  version: "1.0"
+
+# =============================================================================
+# INPUT SOURCES
+# Where work requests come from
+# =============================================================================
+input:
+  # Primary input source
+  source: "github-issue"  # github-issue | local | cli | webhook
+
+  # GitHub Issue configuration
+  github-issue:
+    trigger_label: "siat"
+    trigger_command: "/siat"
+    # Extract context from issue
+    context:
+      title: "{{issue.title}}"
+      body: "{{issue.body}}"
+      labels: "{{issue.labels}}"
+      author: "{{issue.author}}"
+
+  # Local file input (for running locally)
+  local:
+    # Read request from a file
+    request_file: ".siat/request.md"
+    # Or use current directory context
+    context_files:
+      - "README.md"
+      - "package.json"
+
+  # CLI input (for interactive use)
+  cli:
+    # Prompt user for input
+    prompt: "Describe what you want to build:"
+
+  # Webhook (for external integrations)
+  webhook:
+    # Endpoint path (when running as server)
+    path: "/siat/webhook"
+    # Expected payload fields
+    fields:
+      request: "body.request"
+      context: "body.context"
+
+# =============================================================================
+# WORKFLOW STEPS
+# Define your development process
+# =============================================================================
+steps:
+  # ---------------------------
+  # Step 1: Analyze
+  # ---------------------------
+  - name: analyze
+    description: "Understand the request and identify requirements"
+
+    # Prompt for this step (supports {{variables}})
+    prompt: |
+      Analyze this request:
+
+      {{input.title}}
+      {{input.body}}
+
+      Identify:
+      - Core requirements and goals
+      - Technical dependencies
+      - Edge cases and risks
+      - Questions needing clarification
+
+    # Optional: use a predefined skill instead of inline prompt
+    # skill: "analyze-request"
+
+    # Artifacts produced by this step
+    artifacts:
+      - name: analysis
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/analysis.md"
+
+  # ---------------------------
+  # Step 2: Specification
+  # ---------------------------
+  - name: spec
+    description: "Generate detailed specification"
+    depends_on: [analyze]
+
+    prompt: |
+      Based on the analysis, create a detailed specification.
+
+      Include:
+      - Overview and goals
+      - Functional requirements
+      - Technical approach
+      - API/interface design
+      - Testing strategy
+
+    artifacts:
+      - name: specification
+        format: markdown
+        template: ".siat/templates/spec.md"
+        path: ".siat/specs/{{run.id}}-{{input.slug}}.md"
+
+    # Approval gate
+    approval:
+      required: true
+      # How to get approval
+      method: "comment"  # comment | pr | manual | auto
+      # Message to show when waiting for approval
+      message: "Please review the specification and reply `/siat approve` to continue."
+
+  # ---------------------------
+  # Step 3: Implement
+  # ---------------------------
+  - name: implement
+    description: "Write the code"
+    depends_on: [spec]
+    wait_for_approval: spec
+
+    prompt: |
+      Implement the feature according to the specification.
+
+      Guidelines:
+      - Follow existing patterns
+      - Write clean code
+      - Handle errors appropriately
+
+    artifacts:
+      - name: code_changes
+        format: diff
+        # No fixed path - changes are made to existing files
+
+  # ---------------------------
+  # Step 4: Test
+  # ---------------------------
+  - name: test
+    description: "Write and run tests"
+    depends_on: [implement]
+
+    prompt: |
+      Write tests for the implementation:
+      - Unit tests for new functions
+      - Integration tests for workflows
+      - Run tests to verify
+
+    artifacts:
+      - name: test_results
+        format: text
+        path: ".siat/artifacts/{{run.id}}/test-results.txt"
+
+  # ---------------------------
+  # Step 5: Finalize
+  # ---------------------------
+  - name: finalize
+    description: "Prepare final output"
+    depends_on: [test]
+
+    prompt: |
+      Finalize the work:
+      - Ensure all changes are committed
+      - Update documentation if needed
+      - Prepare summary of changes
+
+    artifacts:
+      - name: summary
+        format: markdown
+        path: ".siat/artifacts/{{run.id}}/summary.md"
+
+# =============================================================================
+# OUTPUT DESTINATIONS
+# Where to deliver the results
+# =============================================================================
+output:
+  # Multiple outputs can be enabled
+  destinations:
+    # GitHub Pull Request
+    - type: "github-pr"
+      enabled: true
+      config:
+        base_branch: "main"
+        branch_pattern: "sdd/{{run.id}}-{{input.slug}}"
+        title: "[Siat] {{input.title}}"
+        body_template: ".siat/templates/pr.md"
+        labels: ["siat", "automated"]
+        # Link back to source
+        link_to_issue: true
+
+    # GitHub Issue Comment
+    - type: "github-issue-comment"
+      enabled: true
+      config:
+        # Post updates at each step
+        post_on_step_complete: true
+        # Post final summary
+        post_summary: true
+
+    # Local files (always enabled as working directory)
+    - type: "local"
+      enabled: true
+      config:
+        # Where artifacts are saved
+        artifacts_dir: ".siat/artifacts/{{run.id}}"
+        # Keep artifacts after completion
+        persist: true
+
+    # Slack notification
+    - type: "slack"
+      enabled: false
+      config:
+        webhook_url: "{{env.SLACK_WEBHOOK_URL}}"
+        channel: "#sdd-notifications"
+        # When to notify
+        notify_on: [complete, error, approval_needed]
+
+    # Notion page
+    - type: "notion"
+      enabled: false
+      config:
+        api_key: "{{env.NOTION_API_KEY}}"
+        database_id: "{{env.NOTION_DATABASE_ID}}"
+        # Map artifacts to Notion properties
+        mapping:
+          title: "{{input.title}}"
+          status: "{{run.status}}"
+          spec: "{{artifacts.specification}}"
+
+    # Discord webhook
+    - type: "discord"
+      enabled: false
+      config:
+        webhook_url: "{{env.DISCORD_WEBHOOK_URL}}"
+
+    # Custom webhook
+    - type: "webhook"
+      enabled: false
+      config:
+        url: "{{env.CUSTOM_WEBHOOK_URL}}"
+        method: "POST"
+        headers:
+          Authorization: "Bearer {{env.WEBHOOK_TOKEN}}"
+        payload:
+          event: "sdd_complete"
+          run_id: "{{run.id}}"
+          artifacts: "{{artifacts}}"
+
+# =============================================================================
+# SKILLS
+# Reusable capabilities that can be referenced in steps
+# =============================================================================
+skills:
+  # Reference skills by name in steps
+  analyze-request:
+    description: "Analyze a feature request"
+    prompt_file: ".siat/skills/analyze.md"
+
+  generate-spec:
+    description: "Generate specification document"
+    prompt_file: ".siat/skills/spec.md"
+    template: ".siat/templates/spec.md"
+
+  code-review:
+    description: "Review code changes"
+    prompt_file: ".siat/skills/review.md"
+
+# =============================================================================
+# TEMPLATES
+# Reusable templates for artifacts
+# =============================================================================
+templates:
+  paths:
+    spec: ".siat/templates/spec.md"
+    pr: ".siat/templates/pr.md"
+    analysis: ".siat/templates/analysis.md"
+    summary: ".siat/templates/summary.md"
+
+# =============================================================================
+# VARIABLES
+# Custom variables available in templates and prompts
+# =============================================================================
+variables:
+  # Project-specific
+  project_name: "My Project"
+  team: "Engineering"
+
+  # Conventions
+  branch_prefix: "siat"
+  spec_dir: ".siat/specs"
+  artifact_dir: ".siat/artifacts"
+
+# =============================================================================
+# RUNTIME SETTINGS
+# =============================================================================
+runtime:
+  # Claude model to use
+  model: "sonnet"  # haiku | sonnet | opus
+
+  # Cost controls
+  limits:
+    max_tokens_per_step: 100000
+    max_steps: 10
+    timeout_minutes: 30
+
+  # Tools Claude can use
+  allowed_tools:
+    - Read
+    - Write
+    - Edit
+    - Bash
+    - Glob
+    - Grep
+    - LSP
+
+  # Working directory strategy
+  workspace:
+    # Create isolated workspace for each run
+    isolated: false
+    # Base path for workspaces
+    base_path: ".siat/workspaces"
+
+  # Git settings
+  git:
+    enabled: true
+    auto_commit: true
+    commit_prefix: "[Siat]"
+
+# =============================================================================
+# HOOKS
+# Custom scripts to run at lifecycle points
+# =============================================================================
+hooks:
+  # Before workflow starts
+  pre_workflow:
+    - command: "echo 'Starting Siat workflow'"
+
+  # After each step
+  post_step:
+    - command: "echo 'Completed step: {{step.name}}'"
+
+  # After workflow completes
+  post_workflow:
+    - command: ".siat/hooks/notify.sh {{run.id}}"
+
+  # On error
+  on_error:
+    - command: ".siat/hooks/alert.sh {{error.message}}"

@@ -1,0 +1,329 @@
+name: Siat Workflow
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run mode'
+        required: true
+        default: 'github'
+        type: choice
+        options:
+          - github
+          - local
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+env:
+  CONFIG_PATH: ".siat/config.yml"
+
+jobs:
+  # =============================================================================
+  # PARSE CONFIG
+  # Read and validate the Siat configuration
+  # =============================================================================
+  parse-config:
+    runs-on: ubuntu-latest
+    outputs:
+      input_source: ${{ steps.config.outputs.input_source }}
+      trigger_label: ${{ steps.config.outputs.trigger_label }}
+      trigger_command: ${{ steps.config.outputs.trigger_command }}
+      model: ${{ steps.config.outputs.model }}
+      has_config: ${{ steps.config.outputs.has_config }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse Siat Config
+        id: config
+        run: |
+          if [ -f "$CONFIG_PATH" ]; then
+            echo "has_config=true" >> $GITHUB_OUTPUT
+
+            INPUT_SOURCE=$(grep -A1 "^input:" "$CONFIG_PATH" | grep "source:" | sed 's/.*source: *"\([^"]*\)".*/\1/' || echo "github-issue")
+            echo "input_source=${INPUT_SOURCE}" >> $GITHUB_OUTPUT
+
+            TRIGGER_LABEL=$(grep "trigger_label:" "$CONFIG_PATH" | head -1 | sed 's/.*trigger_label: *"\([^"]*\)".*/\1/' || echo "siat")
+            echo "trigger_label=${TRIGGER_LABEL}" >> $GITHUB_OUTPUT
+
+            TRIGGER_CMD=$(grep "trigger_command:" "$CONFIG_PATH" | head -1 | sed 's/.*trigger_command: *"\([^"]*\)".*/\1/' || echo "/siat")
+            echo "trigger_command=${TRIGGER_CMD}" >> $GITHUB_OUTPUT
+
+            MODEL=$(grep "model:" "$CONFIG_PATH" | head -1 | sed 's/.*model: *"\([^"]*\)".*/\1/' || echo "sonnet")
+            echo "model=${MODEL}" >> $GITHUB_OUTPUT
+          else
+            echo "has_config=false" >> $GITHUB_OUTPUT
+            echo "::error::No .siat/config.yml found. Run /siat-init to set up."
+          fi
+
+  # =============================================================================
+  # GITHUB ISSUE TRIGGER
+  # =============================================================================
+  process-issue:
+    needs: parse-config
+    if: |
+      github.event_name == 'issues' &&
+      needs.parse-config.outputs.has_config == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check trigger label
+        id: check
+        run: |
+          TRIGGER_LABEL="${{ needs.parse-config.outputs.trigger_label }}"
+          EVENT_LABEL="${{ github.event.label.name }}"
+          if [ "$EVENT_LABEL" = "$TRIGGER_LABEL" ]; then
+            echo "should_run=true" >> $GITHUB_OUTPUT
+          else
+            echo "should_run=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Setup Node.js
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Claude Code
+        if: steps.check.outputs.should_run == 'true'
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Generate run ID
+        if: steps.check.outputs.should_run == 'true'
+        id: run
+        run: |
+          RUN_ID="${{ github.event.issue.number }}-$(date +%Y%m%d%H%M%S)"
+          echo "id=${RUN_ID}" >> $GITHUB_OUTPUT
+          SLUG=$(echo "${{ github.event.issue.title }}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | head -c 50)
+          echo "slug=${SLUG}" >> $GITHUB_OUTPUT
+
+      - name: Create working branch
+        if: steps.check.outputs.should_run == 'true'
+        id: branch
+        run: |
+          BRANCH="siat/${{ steps.run.outputs.id }}-${{ steps.run.outputs.slug }}"
+          echo "name=${BRANCH}" >> $GITHUB_OUTPUT
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${BRANCH}"
+
+      - name: Create artifacts directory
+        if: steps.check.outputs.should_run == 'true'
+        run: mkdir -p ".siat/artifacts/${{ steps.run.outputs.id }}"
+
+      - name: Run Siat Workflow
+        if: steps.check.outputs.should_run == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIAT_RUN_ID: ${{ steps.run.outputs.id }}
+          SIAT_INPUT_TITLE: ${{ github.event.issue.title }}
+          SIAT_INPUT_BODY: ${{ github.event.issue.body }}
+          SIAT_INPUT_SLUG: ${{ steps.run.outputs.slug }}
+          SIAT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          PROMPT=$(cat << 'PROMPT_EOF'
+          You are running a Siat (씨앗) workflow - planting seeds that grow into features.
+
+          ## Context
+          - Run ID: ${{ steps.run.outputs.id }}
+          - Issue #${{ github.event.issue.number }}: ${{ github.event.issue.title }}
+
+          ## Request
+          ${{ github.event.issue.body }}
+
+          ## Instructions
+          1. Read the workflow configuration at .siat/config.yml
+          2. Execute the workflow steps in order
+          3. Save all artifacts to .siat/artifacts/${{ steps.run.outputs.id }}/
+          4. After completing steps, commit all changes
+
+          Be thorough and follow the project's existing patterns.
+          PROMPT_EOF
+          )
+          claude --print "$PROMPT"
+
+      - name: Push changes
+        if: steps.check.outputs.should_run == 'true'
+        run: |
+          git add -A
+          git diff --staged --quiet || git commit -m "[Siat] Workflow run ${{ steps.run.outputs.id }}"
+          git push -u origin "${{ steps.branch.outputs.name }}" || true
+
+      - name: Post update to issue
+        if: steps.check.outputs.should_run == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = '${{ steps.branch.outputs.name }}';
+            const runId = '${{ steps.run.outputs.id }}';
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: ${{ github.event.issue.number }},
+              body: `## 🌱 Siat Started\n\n**Run ID:** \`${runId}\`\n**Branch:** \`${branch}\`\n\n### Commands\n- \`/siat approve\` - Approve and continue\n- \`/siat status\` - Check status`
+            });
+
+  # =============================================================================
+  # COMMENT TRIGGER
+  # =============================================================================
+  process-comment:
+    needs: parse-config
+    if: |
+      github.event_name == 'issue_comment' &&
+      needs.parse-config.outputs.has_config == 'true' &&
+      startsWith(github.event.comment.body, '/siat')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse command
+        id: command
+        run: |
+          COMMENT="${{ github.event.comment.body }}"
+          if [[ "$COMMENT" == "/siat approve"* ]]; then
+            echo "action=approve" >> $GITHUB_OUTPUT
+          elif [[ "$COMMENT" == "/siat continue"* ]]; then
+            echo "action=continue" >> $GITHUB_OUTPUT
+          elif [[ "$COMMENT" == "/siat implement"* ]]; then
+            echo "action=implement" >> $GITHUB_OUTPUT
+          elif [[ "$COMMENT" == "/siat status"* ]]; then
+            echo "action=status" >> $GITHUB_OUTPUT
+          elif [[ "$COMMENT" == "/siat"* ]]; then
+            echo "action=start" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Find or create branch
+        id: branch
+        run: |
+          ISSUE_NUM="${{ github.event.issue.number }}"
+          SLUG=$(echo "${{ github.event.issue.title }}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | head -c 50)
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          EXISTING_BRANCH=$(git branch -r | grep "origin/siat/${ISSUE_NUM}-" | head -1 | sed 's/origin\///' | xargs)
+          if [ -n "$EXISTING_BRANCH" ]; then
+            git fetch origin "$EXISTING_BRANCH"
+            git checkout "$EXISTING_BRANCH"
+            echo "name=${EXISTING_BRANCH}" >> $GITHUB_OUTPUT
+          else
+            RUN_ID="${ISSUE_NUM}-$(date +%Y%m%d%H%M%S)"
+            BRANCH="siat/${RUN_ID}-${SLUG}"
+            git checkout -b "${BRANCH}"
+            echo "name=${BRANCH}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Run workflow step
+        if: steps.command.outputs.action == 'approve' || steps.command.outputs.action == 'continue' || steps.command.outputs.action == 'implement'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIAT_ACTION: ${{ steps.command.outputs.action }}
+        run: |
+          PROMPT=$(cat << 'PROMPT_EOF'
+          You are continuing a Siat workflow.
+          - Issue #${{ github.event.issue.number }}: ${{ github.event.issue.title }}
+          - Action: ${{ steps.command.outputs.action }}
+
+          1. Read .siat/config.yml
+          2. Check .siat/artifacts/ for previous outputs
+          3. Execute the next step(s) based on action
+          4. Commit changes
+          PROMPT_EOF
+          )
+          claude --print "$PROMPT"
+
+      - name: Push changes
+        if: steps.command.outputs.action != 'status'
+        run: |
+          git add -A
+          git diff --staged --quiet || git commit -m "[Siat] ${{ steps.command.outputs.action }}"
+          git push origin "${{ steps.branch.outputs.name }}" || true
+
+      - name: Create PR if ready
+        if: steps.command.outputs.action == 'approve' || steps.command.outputs.action == 'implement'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = '${{ steps.branch.outputs.name }}';
+            const prs = await github.rest.pulls.list({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              head: `${context.repo.owner}:${branch}`,
+              state: 'open'
+            });
+            if (prs.data.length === 0) {
+              try {
+                const pr = await github.rest.pulls.create({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  title: `[Siat] ${{ github.event.issue.title }}`,
+                  body: `## Summary\n\nImplementation for #${{ github.event.issue.number }}\n\n🌱 Generated by Siat\nCloses #${{ github.event.issue.number }}`,
+                  head: branch,
+                  base: 'main'
+                });
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: ${{ github.event.issue.number }},
+                  body: `## 🌳 PR Created\n\n${pr.data.html_url}\n\nYour seed has grown!`
+                });
+              } catch (e) {
+                console.log('PR creation skipped:', e.message);
+              }
+            }
+
+  # =============================================================================
+  # LOCAL RUNNER
+  # =============================================================================
+  run-local:
+    needs: parse-config
+    if: |
+      github.event_name == 'workflow_dispatch' &&
+      github.event.inputs.mode == 'local' &&
+      needs.parse-config.outputs.has_config == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm install -g @anthropic-ai/claude-code
+
+      - name: Run from local input
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -f ".siat/request.md" ]; then
+            REQUEST=$(cat .siat/request.md)
+          else
+            echo "No .siat/request.md found"
+            exit 1
+          fi
+          PROMPT="Run Siat workflow for: ${REQUEST}"
+          claude --print "$PROMPT"
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --staged --quiet || git commit -m "[Siat] Local workflow run"
+          git push || true

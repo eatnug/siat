@@ -1,0 +1,77 @@
+# Spec Only Config
+# Only generate specifications - humans implement
+# Good for teams that want AI planning but manual coding
+
+workflow:
+  name: "spec-only"
+  description: "Generate specs for human implementation"
+
+input:
+  source: "github-issue"
+  github-issue:
+    trigger_label: "spec-me"
+    trigger_command: "/spec"
+
+steps:
+  - name: analyze
+    description: "Analyze request"
+    skill: "analyze-request"
+    artifacts:
+      - name: analysis
+        format: markdown
+        path: ".siat/specs/{{run.id}}-analysis.md"
+
+  - name: spec
+    description: "Generate detailed specification"
+    depends_on: [analyze]
+    prompt: |
+      Generate a comprehensive, actionable specification.
+
+      This spec will be implemented by a human developer, so include:
+      - Clear, unambiguous requirements
+      - Specific file paths and code locations
+      - Example code snippets where helpful
+      - Testing criteria
+      - Edge cases to handle
+
+      Make it easy for a developer to pick up and implement.
+    artifacts:
+      - name: specification
+        format: markdown
+        template: ".siat/templates/spec.md"
+        path: ".siat/specs/{{run.id}}-spec.md"
+
+# No implementation steps - stops after spec
+
+output:
+  destinations:
+    # Post spec as issue comment
+    - type: "github-issue-comment"
+      enabled: true
+      config:
+        post_on_step_complete: true
+        include_artifacts: true
+
+    # Also save locally
+    - type: "local"
+      enabled: true
+      config:
+        artifacts_dir: ".siat/specs"
+        persist: true
+
+    # Optionally create a PR with just the spec
+    - type: "github-pr"
+      enabled: false  # Enable if you want spec as PR
+      config:
+        base_branch: "main"
+        title: "[Spec] {{input.title}}"
+        labels: ["specification", "needs-implementation"]
+
+skills:
+  analyze-request:
+    prompt_file: ".siat/skills/analyze.md"
+
+runtime:
+  model: "sonnet"
+  limits:
+    timeout_minutes: 15

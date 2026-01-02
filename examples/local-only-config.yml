@@ -1,0 +1,83 @@
+# Local Only Config
+# Run entirely locally - no GitHub integration
+# Good for personal projects or offline work
+
+workflow:
+  name: "local"
+  description: "Local-only development workflow"
+
+input:
+  source: "local"
+  local:
+    # Read the request from this file
+    request_file: ".siat/request.md"
+    # Additional context files
+    context_files:
+      - "README.md"
+      - "package.json"
+      - "tsconfig.json"
+
+steps:
+  - name: analyze
+    description: "Analyze the request"
+    prompt: |
+      Analyze the request in .siat/request.md
+      Consider the project context from the config files.
+    artifacts:
+      - name: analysis
+        format: markdown
+        path: ".siat/output/analysis.md"
+
+  - name: spec
+    description: "Generate specification"
+    depends_on: [analyze]
+    prompt: |
+      Create a specification based on the analysis.
+    artifacts:
+      - name: specification
+        format: markdown
+        path: ".siat/output/spec.md"
+    # For local, approval is manual (check the file)
+    approval:
+      required: true
+      method: "manual"
+      message: "Review .siat/output/spec.md and run 'sdd continue' to proceed"
+
+  - name: implement
+    description: "Implement the feature"
+    depends_on: [spec]
+    wait_for_approval: spec
+    prompt: |
+      Implement according to the spec.
+
+  - name: summary
+    description: "Create summary"
+    depends_on: [implement]
+    prompt: |
+      Create a summary of all changes made.
+    artifacts:
+      - name: summary
+        format: markdown
+        path: ".siat/output/summary.md"
+
+output:
+  destinations:
+    # Only local output
+    - type: "local"
+      enabled: true
+      config:
+        artifacts_dir: ".siat/output"
+        persist: true
+        # Create a dated archive
+        archive_on_complete: true
+        archive_path: ".siat/archive/{{run.id}}"
+
+runtime:
+  model: "sonnet"
+  limits:
+    timeout_minutes: 30
+
+  git:
+    enabled: true
+    auto_commit: true
+    commit_prefix: "[Siat-Local]"
